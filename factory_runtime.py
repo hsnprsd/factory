@@ -108,7 +108,7 @@ def prepare(issue: str, root: Path) -> tuple[Path, dict]:
     checkout = repository_dir / "checkout"
     runs = root / "runs"
     runs.mkdir(parents=True, exist_ok=True)
-    remote = f"{repository}.git"
+    remote = f"git@github.com:{owner}/{repo}.git"
     lock_path = repository_dir / "setup.lock"
     with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

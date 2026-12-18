@@ -4,7 +4,7 @@ Run the workflow in [notes.md](notes.md) for a GitHub issue. The Clarifier handl
 
 ## Run a task
 
-Install Python 3.10 or newer, Git, GitHub CLI, Codex and Herdr. Authenticate GitHub CLI and configure Git to clone and push to the issue's repository. The Implementer needs permission to push a branch and open a pull request.
+Install Python 3.10 or newer, Git, GitHub CLI, Codex and Herdr. Authenticate GitHub CLI and set up SSH access to GitHub for Git clone, fetch and push. The Implementer needs permission to push a branch and open a pull request.
 
 In a Herdr-managed terminal, make the executable available on your path. Then run it from any directory.
 
