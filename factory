@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import termios
+import threading
+from pathlib import Path
+
+from factory_runtime import FactoryError, close_worker, codex_args, issue_url, prepare, require_herdr
+from factory_workflow import Workflow
+
+
+def read_input(path):
+    if path == "-":
+        return sys.stdin.read()
+    return Path(path).read_text(encoding="utf-8")
+
+
+def work_on(url):
+    issue_url(url)
+    require_herdr()
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise FactoryError("work-on needs an interactive terminal for the Clarifier.")
+    for tool in ("git", "gh", "codex", "herdr"):
+        if not shutil.which(tool):
+            raise FactoryError(f"Required executable is missing from PATH: {tool}")
+
+    root = Path(os.environ.get("FACTORY_WORKSPACE", "~/dev/agents/workspace")).expanduser().resolve()
+    run, issue = prepare(url, root)
+    workflow = Workflow(run, Path(__file__).resolve())
+    workflow.initialize(url, issue)
+    print(f"Factory run: {run}", flush=True)
+    try:
+        run_clarifier(workflow)
+    finally:
+        completed, panes = workflow.finish()
+        for pane in panes:
+            try:
+                close_worker(pane)
+            except FactoryError as error:
+                print(f"factory: {error}", file=sys.stderr)
+    if completed:
+        print(f"Merged {workflow.completed_pull_request()}")
+        return 0
+    print(f"Factory run ended before it observed a merge. Run files: {run}", file=sys.stderr)
+    return 1
+
+
+def run_clarifier(workflow):
+    terminal = sys.stdin.fileno()
+    original_settings = termios.tcgetattr(terminal)
+    command = [
+        "codex", "--no-alt-screen", *codex_args("clarifier", workflow.directory),
+        workflow.clarifier_prompt(),
+    ]
+    stop = threading.Event()
+    driver = threading.Thread(target=workflow.drive, args=(stop,), daemon=True)
+    with subprocess.Popen(command, cwd=workflow.worktree("clarifier")) as clarifier:
+        try:
+            driver.start()
+            while clarifier.poll() is None and not workflow.completed_pull_request():
+                stop.wait(0.5)
+        finally:
+            stop.set()
+            if clarifier.poll() is None:
+                clarifier.terminate()
+                try:
+                    clarifier.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    clarifier.kill()
+                    clarifier.wait()
+            termios.tcsetattr(terminal, termios.TCSANOW, original_settings)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run the software factory for a GitHub issue.")
+    parser.add_argument("--run", type=Path, help=argparse.SUPPRESS)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("work-on", help="start an interactive run").add_argument("issue")
+    commands.add_parser("agree", help="record the scope agreed with the user").add_argument("file")
+    commands.add_parser("revise", help="send a revision request to the Implementer").add_argument("file")
+    commands.add_parser("retry", help="resend a handoff to an idle worker")
+    commands.add_parser("status", help="show the current state of a run").add_argument(
+        "--wait", type=int, default=0, choices=range(61), metavar="SECONDS"
+    )
+    submit = commands.add_parser("submit", help="submit the active worker's result")
+    submit.add_argument("turn", type=int)
+    submit.add_argument("file")
+    args = parser.parse_args()
+
+    try:
+        if args.command == "work-on":
+            return work_on(args.issue)
+        if args.run is None:
+            parser.error(f"{args.command} requires --run")
+        workflow = Workflow(args.run.resolve(), Path(__file__).resolve())
+        if args.command == "agree":
+            result = workflow.agree(json.loads(read_input(args.file)))
+        elif args.command == "revise":
+            result = workflow.revise(read_input(args.file))
+        elif args.command == "retry":
+            result = workflow.retry()
+        elif args.command == "submit":
+            result = workflow.submit(args.turn, json.loads(read_input(args.file)))
+        else:
+            result = workflow.status(args.wait)
+        print(json.dumps(result, indent=2))
+        return 0
+    except (FactoryError, OSError, ValueError) as error:
+        print(f"factory: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("Factory run interrupted.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
